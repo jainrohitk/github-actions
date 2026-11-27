@@ -1,47 +1,30 @@
----
-# This is a basic workflow to help you get started with Actions
+---                                   # Start of the YAML document.
+name: CI Build                        # Workflow name displayed in the GitHub Actions tab.
 
-name: CI
+on:                                                     # Events that trigger this workflow.
+  push:                                                 # Trigger builds when commits are pushed.
+    branches: ["main"]                                  # Limit push triggers to the main branch.
+  pull_request:                                         # Trigger builds for pull requests.
+    branches: ["main"]                                  # Limit pull request triggers to those targeting main.
+  workflow_dispatch:                                    # Allow manually starting the workflow.
+    inputs:                                             # Parameters supplied when starting a manual run.
+      branch:                                           # Branch selection parameter; build steps must consume this input.
+        description: 'Branch to build'                  # Help text displayed in the manual-run form.
+        default: 'main'                                 # Initial value shown for the branch input.
+        required: true                                  # Require a value for the branch input.
 
-# Controls when the workflow will run
-on:
-  push:
-    branches: ["main"]
-  pull_request:
-    branches: ["main"]
+jobs:                                                   # Jobs executed by this workflow.
+  build:                                                # Identifier for the build job.
+    runs-on: ubuntu-latest                              # Run the job on a GitHub-hosted Ubuntu runner.
+    steps:                                              # Ordered actions and commands for this job.
+      - name: checkout code                             # Step name displayed in the workflow logs.
+        uses: actions/checkout@v7                       # Check out the repository into the runner workspace.
+        with:                                           # Inputs passed to the checkout action.
+          ref: ${{ github.event.inputs.branch }}        # Use the manual branch input; otherwise checkout uses the event ref.
+          fetch-depth: 0                                # Fetch the full history for all branches and tags.
 
-  # Allows you to run this workflow manually from the Actions tab
-  workflow_dispatch:
-
-# A workflow run is made up of one or more jobs that can run sequentially
-
-jobs:
-  docker:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v2
-
-      - name: Checkout Code
-        uses: actions/checkout@v3
+      - name: set up Java
+        uses: actions/setup-java@v3
         with:
-          # A proper list of changed files within `super-linter`
-          fetch-depth: 0
-
-      # - name: run superlinter
-      #   uses: github/super-linter@v4
-      #   env:
-      #     DEFAULT_BRANCH: main
-      #     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Login to DockerHub
-        uses: docker/login-action@v2
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build and push
-        uses: docker/build-push-action@v3
-        with:
-          push: true
-          tags: jainrohitk/mynginx:latest
+          distribution: 'temurin'
+          java-version: '17'
