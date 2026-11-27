@@ -22,14 +22,15 @@ jobs:                                                   # Jobs executed by this 
         with:                                           # Inputs passed to the checkout action.
           ref: ${{ github.event.inputs.branch }}        # Use the manual branch input; otherwise checkout uses the event ref.
           fetch-depth: 0                                # Fetch the full history for all branches and tags.
-
-      - name: set up Java
-        uses: actions/setup-java@v5
+       
+      - name: setup up node
+        uses: actions/setup-node@v3
         with:
-          distribution: 'temurin'
-          java-version: '17'
-        
-      - name: build with Maven
-        run: mvn clean install
+          node-version: '18'
+      - name: install dependencies
+        run: npm install
+
+      - name: run tests
+        run: npm test
         env:
-          JAVA_HOME: ${{ steps.setup-java.outputs.java-home }}
+          NODE_ENV: test
