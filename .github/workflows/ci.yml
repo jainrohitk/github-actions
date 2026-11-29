@@ -416,7 +416,7 @@ jobs:
             --arg run_id "$GITHUB_RUN_ID" \
             '{repository:$repository,digest:$digest,commit:$commit,run_id:$run_id}' > release.json
       - name: Attach verifiable build provenance
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.image.outputs.repository }}
           subject-digest: ${{ steps.image.outputs.digest }}
