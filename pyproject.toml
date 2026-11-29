@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
   "flask>=3.1,<4",
-  "gunicorn>=23,<26; sys_platform != 'win32'",
+  "gunicorn>=23,<28; sys_platform != 'win32'",
   "prometheus-client>=0.22,<1",
   "opentelemetry-sdk>=1.32,<2",
   "opentelemetry-exporter-otlp-proto-http>=1.32,<2",
