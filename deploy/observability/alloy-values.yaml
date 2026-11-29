@@ -1,0 +1,56 @@
+rbac:
+  create: false
+serviceAccount:
+  create: true
+  name: alloy
+controller:
+  type: deployment
+alloy:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  configMap:
+    content: |
+      discovery.kubernetes "application_pods" {
+        role = "pod"
+        namespaces {
+          names = ["dev", "qa", "uat", "staging", "production"]
+        }
+      }
+      discovery.relabel "application_logs" {
+        targets = discovery.kubernetes.application_pods.targets
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+          regex = "fixed-income-api"
+          action = "keep"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label = "container"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_slot"]
+          target_label = "slot"
+        }
+      }
+      loki.source.kubernetes "application_logs" {
+        targets = discovery.relabel.application_logs.output
+        forward_to = [loki.write.local.receiver]
+      }
+      loki.write "local" {
+        endpoint {
+          url = "http://loki-gateway.observability.svc.cluster.local/loki/api/v1/push"
+        }
+      }

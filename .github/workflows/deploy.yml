@@ -1,0 +1,95 @@
+name: Deploy environment
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      repository:
+        type: string
+        required: true
+      digest:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Require environment-scoped Vault configuration
+        env:
+          VAULT_ADDR: ${{ vars.VAULT_ADDR }}
+          VAULT_ROLE: ${{ vars.VAULT_ROLE }}
+          VAULT_KUBECONFIG_PATH: ${{ vars.VAULT_KUBECONFIG_PATH }}
+        run: |
+          test -n "$VAULT_ADDR" && test -n "$VAULT_ROLE" && test -n "$VAULT_KUBECONFIG_PATH" || {
+            echo "::error::Configure VAULT_ADDR, VAULT_ROLE and VAULT_KUBECONFIG_PATH on this environment"
+            exit 1
+          }
+      - name: Exchange GitHub OIDC token for namespace-scoped deployment credentials
+        id: vault
+        uses: hashicorp/vault-action@4c06c5ccf5c0761b6029f56cfb1dcf5565918a3b # v3
+        with:
+          url: ${{ vars.VAULT_ADDR }}
+          method: jwt
+          role: ${{ vars.VAULT_ROLE }}
+          jwtGithubAudience: vault
+          caCertificate: ${{ secrets.VAULT_CA_CERT }}
+          exportEnv: false
+          secrets: |
+            ${{ vars.VAULT_KUBECONFIG_PATH }} kubeconfig | KUBE_CONFIG ;
+      - name: Write credentials only to temporary runner storage
+        env:
+          KUBE_CONFIG: ${{ steps.vault.outputs.KUBE_CONFIG }}
+        run: |
+          test -n "$KUBE_CONFIG" || { echo "::error::Vault returned no kubeconfig"; exit 1; }
+          umask 077
+          printf '%s' "$KUBE_CONFIG" > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.22.1
+      - name: Install checksum-verified kubectl
+        run: |
+          version=v1.35.0
+          curl --fail --silent --show-error --location "https://dl.k8s.io/release/$version/bin/linux/amd64/kubectl" -o "$RUNNER_TEMP/kubectl"
+          curl --fail --silent --show-error --location "https://dl.k8s.io/release/$version/bin/linux/amd64/kubectl.sha256" -o "$RUNNER_TEMP/kubectl.sha256"
+          echo "$(cat "$RUNNER_TEMP/kubectl.sha256")  $RUNNER_TEMP/kubectl" | sha256sum --check
+          chmod 755 "$RUNNER_TEMP/kubectl"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Deploy, test and automatically roll back on failure
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE_REPOSITORY: ${{ inputs.repository }}
+          IMAGE_DIGEST: ${{ inputs.digest }}
+          RELEASE_STRATEGY: ${{ vars.RELEASE_STRATEGY || 'rolling' }}
+          MONITORING_ENABLED: ${{ vars.MONITORING_ENABLED || 'false' }}
+          INGRESS_HOST: ${{ vars.INGRESS_HOST }}
+          TRACING_ENDPOINT: ${{ vars.TRACING_ENDPOINT }}
+          PROMETHEUS_URL: ${{ vars.PROMETHEUS_URL }}
+        run: bash scripts/deploy.sh
+      - name: Diagnostics on failed rollout
+        if: failure()
+        env:
+          NAMESPACE: ${{ inputs.environment }}
+        run: |
+          kubectl get deployments,pods,events --namespace "$NAMESPACE"
+          helm history fixed-income --namespace "$NAMESPACE"
+      - name: Remove temporary credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/kubeconfig"

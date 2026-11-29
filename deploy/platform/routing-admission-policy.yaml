@@ -1,0 +1,39 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fixed-income-delivery-routing
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        delivery.platform/managed: fixed-income
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [services]
+      - apiGroups: [networking.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [ingresses]
+  matchConditions:
+    - name: delivery-identity
+      expression: "request.userInfo.username.matches('^system:serviceaccount:(dev|qa|uat|staging|production):delivery$')"
+  variables:
+    - name: resourceName
+      expression: "request.operation == 'DELETE' ? oldObject.metadata.name : object.metadata.name"
+  validations:
+    - expression: >-
+        request.resource.resource == 'services'
+        ? variables.resourceName in ['fixed-income', 'fixed-income-blue', 'fixed-income-green']
+        : variables.resourceName in ['fixed-income', 'fixed-income-canary']
+      message: Delivery may manage only the fixed-income application's named routing resources
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fixed-income-delivery-routing
+spec:
+  policyName: fixed-income-delivery-routing
+  validationActions: [Deny]

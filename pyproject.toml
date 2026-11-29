@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fixed-income-api"
+version = "0.1.0"
+description = "A fixed-income pricing API and DevSecOps reference implementation"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+  "flask>=3.1,<4",
+  "gunicorn>=23,<26; sys_platform != 'win32'",
+  "prometheus-client>=0.22,<1",
+  "opentelemetry-sdk>=1.32,<2",
+  "opentelemetry-exporter-otlp-proto-http>=1.32,<2",
+]
+
+[dependency-groups]
+dev = [
+  "hatchling>=1.27,<2",
+  "bandit[toml]>=1.8,<2",
+  "mypy>=1.15,<2",
+  "pip-audit>=2.9,<3",
+  "pytest>=8.3,<10",
+  "pytest-cov>=6,<8",
+  "ruff>=0.11,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fixed_income"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["S101"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--strict-markers --cov=fixed_income --cov-branch --cov-report=term-missing --cov-report=xml --cov-fail-under=90"
+
+[tool.coverage.run]
+relative_files = true
+source = ["src/fixed_income"]
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv"]

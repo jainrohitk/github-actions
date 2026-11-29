@@ -1,0 +1,10 @@
+replicaCount: 3
+ingress:
+  host: fixed-income.example.com
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "2"
+    memory: 1Gi

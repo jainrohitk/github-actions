@@ -1,0 +1,133 @@
+name: Promote verified release
+
+on:
+  workflow_run:
+    workflows: [Python DevSecOps CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-promotion
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    outputs:
+      repository: ${{ steps.manifest.outputs.repository }}
+      digest: ${{ steps.manifest.outputs.digest }}
+      commit: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Bind release manifest to the trusted triggering run
+        id: manifest
+        env:
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          EXPECTED_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/validate_release.py release.json "$GITHUB_REPOSITORY" "$EXPECTED_SHA" "$EXPECTED_RUN_ID" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Verify keyless signature and SBOM identity
+        env:
+          IMAGE: ${{ steps.manifest.outputs.repository }}@${{ steps.manifest.outputs.digest }}
+        run: |
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@refs/heads/main"
+          cosign verify --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE"
+          cosign verify-attestation --type cyclonedx --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE"
+
+  dev:
+    needs: verify
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: dev
+      repository: ${{ needs.verify.outputs.repository }}
+      digest: ${{ needs.verify.outputs.digest }}
+      commit: ${{ needs.verify.outputs.commit }}
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+
+  qa:
+    needs: [verify, dev]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: qa
+      repository: ${{ needs.verify.outputs.repository }}
+      digest: ${{ needs.verify.outputs.digest }}
+      commit: ${{ needs.verify.outputs.commit }}
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+
+  uat:
+    needs: [verify, qa]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: uat
+      repository: ${{ needs.verify.outputs.repository }}
+      digest: ${{ needs.verify.outputs.digest }}
+      commit: ${{ needs.verify.outputs.commit }}
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+
+  staging:
+    needs: [verify, uat]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: staging
+      repository: ${{ needs.verify.outputs.repository }}
+      digest: ${{ needs.verify.outputs.digest }}
+      commit: ${{ needs.verify.outputs.commit }}
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+
+  production:
+    needs: [verify, staging]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production
+      repository: ${{ needs.verify.outputs.repository }}
+      digest: ${{ needs.verify.outputs.digest }}
+      commit: ${{ needs.verify.outputs.commit }}
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: read
+      id-token: write

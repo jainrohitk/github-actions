@@ -1,0 +1,59 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fixed-income-dashboard
+  namespace: observability
+  labels:
+    grafana_dashboard: "1"
+data:
+  fixed-income.json: |
+    {
+      "uid": "fixed-income",
+      "title": "Fixed Income API",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "15s",
+      "time": {"from": "now-1h", "to": "now"},
+      "templating": {
+        "list": [{
+          "name": "namespace",
+          "type": "custom",
+          "query": "dev,qa,uat,staging,production",
+          "current": {"text": "dev", "value": "dev"}
+        }]
+      },
+      "panels": [
+        {
+          "id": 1,
+          "title": "Pricing requests / second",
+          "type": "timeseries",
+          "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{
+            "expr": "sum by (slot) (rate(http_requests_total{namespace=\"$namespace\",route=\"/api/v1/bonds/price\"}[5m]))",
+            "legendFormat": "{{slot}}"
+          }]
+        },
+        {
+          "id": 2,
+          "title": "Pricing p95 latency (seconds)",
+          "type": "timeseries",
+          "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{
+            "expr": "histogram_quantile(0.95, sum by (le,slot) (rate(http_request_duration_seconds_bucket{namespace=\"$namespace\",route=\"/api/v1/bonds/price\"}[5m])))",
+            "legendFormat": "{{slot}}"
+          }]
+        },
+        {
+          "id": 3,
+          "title": "Pricing 5xx error ratio",
+          "type": "timeseries",
+          "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{
+            "expr": "sum(rate(http_requests_total{namespace=\"$namespace\",status=~\"5..\",route=\"/api/v1/bonds/price\"}[5m])) / clamp_min(sum(rate(http_requests_total{namespace=\"$namespace\",route=\"/api/v1/bonds/price\"}[5m])),0.001)"
+          }]
+        }
+      ]
+    }

@@ -1,0 +1,34 @@
+image:
+  repository: ghcr.io/jainrohitk/github-actions
+imagePullSecrets: []
+activeSlot: blue
+slots:
+  blue:
+    enabled: true
+    digest: ""
+  green:
+    enabled: false
+    digest: ""
+replicaCount: 2
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+ingress:
+  enabled: false
+  className: nginx
+  host: fixed-income.example.com
+  tlsSecretName: fixed-income-tls
+canary:
+  enabled: false
+  weight: 10
+monitoring:
+  enabled: false
+  namespace: observability
+  release: monitoring
+tracing:
+  endpoint: ""
+testSlot: ""

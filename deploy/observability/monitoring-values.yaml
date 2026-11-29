@@ -1,0 +1,33 @@
+grafana:
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  sidecar:
+    dashboards:
+      enabled: true
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      access: proxy
+      url: http://loki-gateway.observability.svc.cluster.local
+    - name: Tempo
+      type: tempo
+      access: proxy
+      url: http://tempo.observability.svc.cluster.local:3100
+prometheus:
+  prometheusSpec:
+    retention: 15d
+    serviceMonitorNamespaceSelector:
+      matchNames: [dev, qa, uat, staging, production]
+    serviceMonitorSelector:
+      matchLabels:
+        release: monitoring
+    ruleNamespaceSelector:
+      matchNames: [dev, qa, uat, staging, production]
+    ruleSelector:
+      matchLabels:
+        release: monitoring
+alertmanager:
+  alertmanagerSpec:
+    configSecret: alertmanager-routing

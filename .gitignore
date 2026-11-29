@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage*
+coverage.xml
+reports/
+dist/
+build/
+*.egg-info/
+.env
+*.pem
+*.key
+*.tfstate*
+.terraform/

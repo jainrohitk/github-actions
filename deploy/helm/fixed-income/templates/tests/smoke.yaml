@@ -1,0 +1,57 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-smoke
+  labels:
+    {{- include "fixed-income.labels" . | nindent 4 }}
+    role: smoke-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  serviceAccountName: {{ .Release.Name }}
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 120
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: smoke
+      {{- $slot := default .Values.activeSlot .Values.testSlot }}
+      image: "{{ .Values.image.repository }}@{{ required "Test slot requires a digest" (index .Values.slots $slot).digest }}"
+      command: [python, -c]
+      args:
+        - |
+          import json
+          import urllib.request
+          base = "http://{{ .Release.Name }}{{ if .Values.testSlot }}-{{ .Values.testSlot }}{{ end }}:8080"
+          for path in ("/health/live", "/health/ready"):
+              with urllib.request.urlopen(base + path, timeout=10) as response:
+                  assert json.load(response)["status"] == "ok"
+          payload = json.dumps(dict(face_value=1000,coupon_rate=5,yield_rate=5,years=10)).encode()
+          request = urllib.request.Request(base + "/api/v1/bonds/price", data=payload, headers={"Content-Type":"application/json"})
+          with urllib.request.urlopen(request, timeout=10) as response:
+              result = json.load(response)
+              assert result["price"] == "1000.00" and result["currency"] == "USD"
+          with urllib.request.urlopen(base + "/metrics", timeout=10) as response:
+              assert b"http_requests_total" in response.read()
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi

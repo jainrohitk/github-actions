@@ -1,0 +1,6 @@
+apiVersion: v2
+name: fixed-income
+description: Hardened fixed-income API with rolling, blue-green and canary delivery
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

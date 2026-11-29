@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["image", "activeSlot", "slots", "replicaCount", "ingress", "canary"],
+  "properties": {
+    "image": {
+      "type": "object",
+      "required": ["repository"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^[a-z0-9][a-z0-9./_-]+$"}
+      }
+    },
+    "activeSlot": {"enum": ["blue", "green"]},
+    "replicaCount": {"type": "integer", "minimum": 2},
+    "slots": {
+      "type": "object",
+      "required": ["blue", "green"],
+      "additionalProperties": false,
+      "properties": {
+        "blue": {"$ref": "#/definitions/slot"},
+        "green": {"$ref": "#/definitions/slot"}
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "required": ["enabled", "host", "tlsSecretName"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "host": {"type": "string", "minLength": 1},
+        "tlsSecretName": {"type": "string", "minLength": 1}
+      }
+    },
+    "canary": {
+      "type": "object",
+      "required": ["enabled", "weight"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "weight": {"type": "integer", "minimum": 1, "maximum": 50}
+      }
+    },
+    "testSlot": {"enum": ["", "blue", "green"]}
+  },
+  "definitions": {
+    "slot": {
+      "type": "object",
+      "required": ["enabled", "digest"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "digest": {"type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$"}
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+misconfigurations:
+  - id: KSV-0056
+    paths:
+      - deploy/platform/base/delivery-rbac.yaml
+    expired_at: 2027-02-28
+    statement: >-
+      Approved routing exception for the single namespace-scoped delivery Role
+      in this file. Helm requires Services/Ingresses for rollout and rollback.
+      Updates/deletes are restricted to named application resources; the
+      administrator-installed admission policy also bounds CREATE names.
+      NetworkPolicies remain administrator-managed and namespace default-deny
+      prevents arbitrary deployment pods from gaining lateral network access.
+      Re-review before expiry; no vulnerability, secret or other Role is exempt.

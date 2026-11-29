@@ -1,0 +1,55 @@
+{{- if .Values.monitoring.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "fixed-income.labels" . | nindent 4 }}
+    release: {{ .Values.monitoring.release }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      service-role: preview
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+  targetLabels: [slot]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    release: {{ .Values.monitoring.release }}
+spec:
+  groups:
+    - name: fixed-income
+      rules:
+        - alert: FixedIncomeHighErrorRate
+          expr: |
+            sum(rate(http_requests_total{namespace="{{ .Release.Namespace }}",route="/api/v1/bonds/price",status=~"5.."}[5m]))
+            / clamp_min(sum(rate(http_requests_total{namespace="{{ .Release.Namespace }}",route="/api/v1/bonds/price"}[5m])), 0.001) > 0.01
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: Fixed-income API error rate exceeds 1%
+        - alert: FixedIncomeHighLatency
+          expr: |
+            histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="{{ .Release.Namespace }}",route="/api/v1/bonds/price"}[5m]))) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Fixed-income API p95 latency exceeds 500ms
+        - alert: FixedIncomeUnavailable
+          expr: |
+            kube_deployment_status_replicas_available{namespace="{{ .Release.Namespace }}",deployment=~"{{ .Release.Name }}-(blue|green)"} < 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: Fixed-income deployment has no available replicas
+{{- end }}

@@ -1,36 +1,429 @@
----                                   # Start of the YAML document.
-name: CI Build                        # Workflow name displayed in the GitHub Actions tab.
+name: Python DevSecOps CI
 
-on:                                                     # Events that trigger this workflow.
-  push:                                                 # Trigger builds when commits are pushed.
-    branches: ["main"]                                  # Limit push triggers to the main branch.
-  pull_request:                                         # Trigger builds for pull requests.
-    branches: ["main"]                                  # Limit pull request triggers to those targeting main.
-  workflow_dispatch:                                    # Allow manually starting the workflow.
-    inputs:                                             # Parameters supplied when starting a manual run.
-      branch:                                           # Branch selection parameter; build steps must consume this input.
-        description: 'Branch to build'                  # Help text displayed in the manual-run form.
-        default: 'main'                                 # Initial value shown for the branch input.
-        required: true                                  # Require a value for the branch input.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
 
-jobs:                                                   # Jobs executed by this workflow.
-  build:                                                # Identifier for the build job.
-    runs-on: ubuntu-latest                              # Run the job on a GitHub-hosted Ubuntu runner.
-    steps:                                              # Ordered actions and commands for this job.
-      - name: checkout code                             # Step name displayed in the workflow logs.
-        uses: actions/checkout@v7                       # Check out the repository into the runner workspace.
-        with:                                           # Inputs passed to the checkout action.
-          ref: ${{ github.event.inputs.branch }}        # Use the manual branch input; otherwise checkout uses the event ref.
-          fetch-depth: 0                                # Fetch the full history for all branches and tags.
-       
-      - name: setup up node
-        uses: actions/setup-node@v3
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UV_VERSION: "0.13.10"
+  TRIVY_VERSION: "v0.76.2"
+  HELM_VERSION: "v3.22.1"
+
+jobs:
+  dependency-lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          node-version: '18'
-      - name: install dependencies
-        run: npm install
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Resolve once; enforce committed lock when present
+        run: |
+          if [[ -f uv.lock ]]; then
+            uv lock --check --python 3.12
+          else
+            echo "::warning::Bootstrap dependency lock generated in CI. Download dependency-lock and commit uv.lock."
+            uv lock --python 3.12
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dependency-lock
+          path: uv.lock
+          if-no-files-found: error
+          retention-days: 30
 
-      - name: run tests
-        run: npm test
+  quality:
+    needs: dependency-lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dependency-lock
+      - run: uv sync --frozen --python 3.12
+      - run: uv run --frozen ruff check .
+      - run: uv run --frozen ruff format --check .
+      - run: uv run --frozen mypy
+
+  tests:
+    needs: dependency-lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dependency-lock
+      - run: uv sync --frozen --python '${{ matrix.python }}'
+      - run: uv run --frozen pytest --junitxml=reports/junit.xml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: tests-${{ matrix.python }}
+          path: |
+            coverage.xml
+            reports/junit.xml
+          if-no-files-found: error
+          retention-days: 14
+
+  security:
+    needs: dependency-lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dependency-lock
+      - run: uv sync --frozen --python 3.12
+      - name: Secrets in entire Git history
+        run: |
+          mkdir -p reports
+          docker run --rm -v "$PWD:/repo:ro" -v "$PWD/reports:/reports" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.24.2@sha256:b5918eb91b8d2473cec722f066abb4352e4ffdc4ec9f4283ec143aba9ec9ebc4 detect --source /repo --log-opts=--all \
+            --redact --report-format json --report-path /reports/gitleaks.json
+      - name: Python SAST
+        run: |
+          mkdir -p reports
+          uv run --frozen bandit -r src scripts -c pyproject.toml -f json -o reports/bandit.json
+      - name: Audit all locked runtime and development dependencies
+        run: |
+          uv export --frozen --all-groups --no-emit-project --no-hashes > reports/requirements.txt
+          uv run --frozen pip-audit --disable-pip --no-deps -r reports/requirements.txt -f json -o reports/dependency-audit.json
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          cache: true
+      - name: Filesystem and IaC security
+        run: trivy fs --scanners vuln,misconfig,secret --skip-dirs .venv,deploy/helm --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1 --format json --output reports/trivy.json .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: security-reports
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
+
+  infrastructure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          cache: true
+      - name: Validate all rollout configurations and scan rendered Kubernetes
+        run: |
+          mkdir -p reports
+          digest="sha256:$(printf 'a%.0s' {1..64})"
+          for environment in dev qa uat staging production; do
+            for strategy in rolling blue-green canary; do
+              flags=(--set "slots.blue.digest=$digest" --set "slots.green.digest=$digest" --set monitoring.enabled=true)
+              if [[ "$strategy" != rolling ]]; then
+                flags+=(--set slots.green.enabled=true)
+              fi
+              if [[ "$strategy" == canary ]]; then
+                flags+=(--set ingress.enabled=true --set canary.enabled=true)
+              fi
+              helm lint deploy/helm/fixed-income --strict -f "deploy/environments/$environment.yaml" "${flags[@]}"
+              helm template fixed-income deploy/helm/fixed-income -f "deploy/environments/$environment.yaml" "${flags[@]}" > "reports/$environment-$strategy.yaml"
+            done
+          done
+          trivy config --ignorefile .trivyignore.yaml --skip-dirs .venv,deploy/helm,reports --severity HIGH,CRITICAL --exit-code 1 .
+          trivy config --severity HIGH,CRITICAL --exit-code 1 reports
+          bash -n scripts/deploy.sh
+          shellcheck scripts/deploy.sh
+          bash tests/test_deploy.sh
+      - name: Validate workflow contracts
+        run: |
+          version=1.7.12
+          archive="actionlint_${version}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://github.com/rhysd/actionlint/releases/download/v$version/$archive" -o "$RUNNER_TEMP/$archive"
+          curl --fail --silent --show-error --location \
+            "https://github.com/rhysd/actionlint/releases/download/v$version/actionlint_${version}_checksums.txt" \
+            -o "$RUNNER_TEMP/actionlint-checksums.txt"
+          (cd "$RUNNER_TEMP"; grep "  $archive\$" actionlint-checksums.txt | sha256sum --check)
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -pyflakes=
+
+  sonar:
+    needs: tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tests-3.12
+      - name: Require SonarQube configuration
         env:
-          NODE_ENV: test
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          test -n "$SONAR_HOST_URL" || { echo "::error::Set SONAR_HOST_URL"; exit 1; }
+          test -n "$SONAR_TOKEN" || { echo "::error::Set SONAR_TOKEN"; exit 1; }
+      - name: Scan and wait for server-side quality gate
+        uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602 # v6
+        env:
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  package:
+    needs: [quality, tests, security, infrastructure]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dependency-lock
+      - name: Build wheel and source distribution from frozen build requirements
+        run: |
+          uv sync --frozen --python 3.12
+          uv build --no-build-isolation
+          uv venv "$RUNNER_TEMP/wheel-test" --python 3.12
+          uv pip install --python "$RUNNER_TEMP/wheel-test/bin/python" --no-deps dist/*.whl
+          "$RUNNER_TEMP/wheel-test/bin/python" -c "from fixed_income.pricing import price_bond; assert price_bond(dict(face_value=1000,coupon_rate=5,yield_rate=5,years=10)) == '1000.00'"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build container once
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          tags: fixed-income:ci
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+          provenance: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: packages
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: container
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  container-security:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: container
+          path: ${{ runner.temp }}
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          cache: true
+      - run: mkdir -p reports
+      - name: Block high and critical vulnerabilities, including unfixed ones
+        run: trivy image --input "$RUNNER_TEMP/image.tar" --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --format json --output reports/container.json
+      - name: Generate CycloneDX SBOM for the tested image
+        run: trivy image --input "$RUNNER_TEMP/image.tar" --format cyclonedx --output reports/sbom.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: container-security
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
+
+  integration-dast:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: container
+          path: ${{ runner.temp }}
+      - name: Run production image with Kubernetes-equivalent restrictions
+        run: |
+          docker load --input "$RUNNER_TEMP/image.tar"
+          docker network create --internal scan
+          docker run --detach --name app --network scan --publish 127.0.0.1:8080:8080 \
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --cap-drop ALL --security-opt no-new-privileges fixed-income:ci
+          for _ in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8080/health/ready; then break; fi
+            sleep 2
+          done
+          curl --fail --silent http://127.0.0.1:8080/health/ready
+          curl --fail --silent -H 'Content-Type: application/json' \
+            --data '{"face_value":"1000","coupon_rate":5,"yield_rate":5,"years":10}' \
+            http://127.0.0.1:8080/api/v1/bonds/price | \
+            python3 -c 'import json,sys; result=json.load(sys.stdin); assert result["price"]=="1000.00" and result["currency"]=="USD"'
+      - name: Active OWASP ZAP API scan in isolated Docker network
+        run: |
+          mkdir -p reports
+          chmod 777 reports
+          set +e
+          docker run --rm --network scan -v "$PWD/reports:/zap/wrk:rw" \
+            -v "$PWD/openapi.yaml:/zap/wrk/openapi.yaml:ro" \
+            ghcr.io/zaproxy/zaproxy:stable@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af zap-api-scan.py \
+            -t /zap/wrk/openapi.yaml -f openapi -r zap.html -J zap.json
+          result=$?
+          set -e
+          if (( result > 2 )); then echo "::error::ZAP execution failed: $result"; exit "$result"; fi
+          python3 scripts/check_zap.py reports/zap.json
+      - name: Capture logs and stop isolated containers
+        if: always()
+        run: |
+          mkdir -p reports
+          docker logs app > reports/application.log 2>&1
+          docker rm --force app
+          docker network rm scan
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: integration-dast
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
+
+  ci-gate:
+    if: always()
+    needs: [dependency-lock, quality, tests, security, infrastructure, sonar, package, container-security, integration-dast]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every applicable gate to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          NO_SONAR_SECRETS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]') }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ["RESULTS"])
+          for name, job in results.items():
+              if name == "sonar" and os.environ["NO_SONAR_SECRETS"] == "true" and job["result"] == "skipped":
+                  print("Sonar unavailable for fork/Dependabot PRs; mandatory before main publication.")
+                  continue
+              if job["result"] != "success":
+                  raise SystemExit(f"Blocking gate {name}: {job['result']}")
+          PY
+
+  publish:
+    needs: ci-gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: container
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: container-security
+          path: reports
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Publish the exact scanned image, not a rebuild
+        id: image
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker load --input "$RUNNER_TEMP/image.tar"
+          docker tag fixed-income:ci "$repository:sha-$GITHUB_SHA"
+          docker push "$repository:sha-$GITHUB_SHA"
+          reference=$(docker inspect --format '{{index .RepoDigests 0}}' "$repository:sha-$GITHUB_SHA")
+          digest="${reference##*@}"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          cosign sign --yes "$repository@$digest"
+          cosign attest --yes --type cyclonedx --predicate reports/sbom.cdx.json "$repository@$digest"
+          jq -n --arg repository "$repository" --arg digest "$digest" --arg commit "$GITHUB_SHA" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            '{repository:$repository,digest:$digest,commit:$commit,run_id:$run_id}' > release.json
+      - name: Attach verifiable build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ steps.image.outputs.repository }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: release.json
+          if-no-files-found: error
+          retention-days: 14
